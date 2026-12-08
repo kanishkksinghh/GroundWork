@@ -1,0 +1,18 @@
+SRID=4326;DISTANCE=0
+version: "3.9"
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "7860:7860"
+    environment:
+      - APP_ENV=production
+      - SAMPLE_MODE_ENABLED=true
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:7860/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3

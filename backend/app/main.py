@@ -6,6 +6,8 @@ from typing import Any
 from uuid import uuid4
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
 
 from app.config import settings
 from app.pipeline.ingest import ingest_text, parse_file_content
@@ -62,11 +64,27 @@ setup_logging()
 
 logger = logging.getLogger(__name__)
 
+import os
+from pathlib import Path
+
+
 app = FastAPI(
     title="Groundwork",
     description="AI agent for early-stage founder validation",
     version="0.1.0",
 )
+
+static_dir = Path(__file__).parent.parent.parent / "static"
+if static_dir.exists():
+    app.mount("/assets", StaticFiles(directory=static_dir / "assets"), name="assets")
+
+
+@app.get("/")
+async def root():
+    index_file = static_dir / "index.html"
+    if index_file.exists():
+        return FileResponse(index_file)
+    return {"message": "Groundwork API", "docs": "/docs"}
 
 runs_db: dict[str, Run] = {}
 evidence_db: dict[str, list[tuple[EvidenceSource, list[EvidenceChunk]]]] = {}
