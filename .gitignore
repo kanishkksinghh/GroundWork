@@ -1,0 +1,15 @@
+.env
+*.db
+*.db-journal
+node_modules/
+dist/
+__pycache__/
+.cache/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+.coverage
+htmlcov/
+.DS_Store
