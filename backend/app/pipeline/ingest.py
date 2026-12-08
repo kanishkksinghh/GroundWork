@@ -1,0 +1,156 @@
+import re
+import unicodedata
+from pathlib import Path
+
+from app.config import settings
+from app.schemas import EvidenceChunk, EvidenceSource, EvidenceKind
+
+
+def normalize_text(text: str) -> tuple[str, dict[int, int]]:
+    text = unicodedata.normalize("NFKC", text)
+    
+    normalized_lines = []
+    offset_map: dict[int, int] = {}
+    original_pos = 0
+    normalized_pos = 0
+    
+    for line in text.split("\n"):
+        normalized_line = line.rstrip()
+        normalized_lines.append(normalized_line)
+        
+        for char in line:
+            if original_pos not in offset_map:
+                offset_map[original_pos] = normalized_pos
+            original_pos += 1
+        
+        normalized_line_len = len(normalized_line)
+        for i, char in enumerate(normalized_line):
+            offset_map[original_pos - len(line) + i] = normalized_pos + i
+        
+        if len(normalized_line) < len(line.rstrip("\r")):
+            for i in range(len(normalized_line), len(line.rstrip("\r"))):
+                offset_map[original_pos - len(line) + i] = normalized_pos + normalized_line_len
+        
+        normalized_pos += normalized_line_len + 1
+        original_pos += 1
+    
+    normalized_text = "\n".join(normalized_lines)
+    return normalized_text, offset_map
+
+
+PII_PATTERNS = [
+    (re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b"), "<email>"),
+    (re.compile(r"\b\d{3}[-.]?\d{3}[-.]?\d{4}\b"), "<phone>"),
+    (re.compile(r"\b\+?1?[-.]?\d{3}[-.]?\d{3}[-.]?\d{4}\b"), "<phone>"),
+]
+
+
+def mask_pii(text: str) -> tuple[str, int]:
+    count = 0
+    masked = text
+    for pattern, replacement in PII_PATTERNS:
+        matches = pattern.findall(masked)
+        count += len(matches)
+        masked = pattern.sub(replacement, masked)
+    return masked, count
+
+
+INJECTION_PATTERNS = [
+    re.compile(r"ignore\s+(previous|above|earlier)\s+(instructions?|prompts?)", re.IGNORECASE),
+    re.compile(r"system\s*:", re.IGNORECASE),
+    re.compile(r"user\s*:", re.IGNORECASE),
+    re.compile(r"assistant\s*:", re.IGNORECASE),
+]
+
+
+def flag_injection_phrases(text: str) -> bool:
+    for pattern in INJECTION_PATTERNS:
+        if pattern.search(text):
+            return True
+    return False
+
+
+def chunk_text(
+    text: str,
+    source_id: str,
+    chunk_size: int = 1200,
+    overlap: int = 100,
+) -> list[EvidenceChunk]:
+    chunks: list[EvidenceChunk] = []
+    
+    paragraphs = re.split(r"\n\s*\n", text)
+    
+    current_chunk = ""
+    current_start = 0
+    chunk_idx = 0
+    
+    for para in paragraphs:
+        para = para.strip()
+        if not para:
+            continue
+        
+        if len(current_chunk) + len(para) + 2 > chunk_size and current_chunk:
+            char_end = current_start + len(current_chunk)
+            chunk_id = f"{source_id}_chunk_{chunk_idx}"
+            
+            chunks.append(EvidenceChunk(
+                id=chunk_id,
+                source_id=source_id,
+                text=current_chunk.strip(),
+                char_start=current_start,
+                char_end=char_end,
+            ))
+            
+            chunk_idx += 1
+            
+            if overlap > 0 and len(current_chunk) > overlap:
+                words = current_chunk.split()
+                overlap_text = " ".join(words[-overlap // 5:])
+                current_start = current_start + len(current_chunk) - len(overlap_text)
+                current_chunk = overlap_text
+            else:
+                current_start = char_end
+                current_chunk = ""
+        
+        if current_chunk:
+            current_chunk += "\n\n" + para
+        else:
+            current_chunk = para
+    
+    if current_chunk.strip():
+        char_end = current_start + len(current_chunk)
+        chunk_id = f"{source_id}_chunk_{chunk_idx}"
+        
+        chunks.append(EvidenceChunk(
+            id=chunk_id,
+            source_id=source_id,
+            text=current_chunk.strip(),
+            char_start=current_start,
+            char_end=char_end,
+        ))
+    
+    return chunks
+
+
+def deduplicate_chunks(chunks: list[EvidenceChunk]) -> list[EvidenceChunk]:
+    seen_texts: set[str] = set()
+    unique: list[EvidenceChunk] = []
+    
+    for chunk in chunks:
+        normalized = " ".join(chunk.text.split())
+        if normalized not in seen_texts:
+            seen_texts.add(normalized)
+            unique.append(chunk)
+    
+    return unique
+
+
+def validate_file_size(content: str, filename: str) -> None:
+    size_mb = len(content.encode("utf-8")) / (1024 * 1024)
+    if size_mb > settings.MAX_FILE_MB:
+        raise ValueError(f"File {filename} exceeds {settings.MAX_FILE_MB}MB limit ({size_mb:.2f}MB)")
+
+
+def validate_evidence_size(content: str) -> None:
+    if len(content) > settings.MAX_EVIDENCE_CHARS:
+        raise ValueError(f"Evidence exceeds {settings.MAX_EVIDENCE_CHARS} character limit ({len(content)} chars)")
