@@ -9,7 +9,10 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 
 from app.config import settings
 from app.pipeline.ingest import ingest_text, parse_file_content
-from app.schemas import EvidenceChunk, EvidenceKind, EvidenceSource, Idea, Run, RunMode, RunStatus
+from app.schemas import (
+    ClusterStatus, DecisionAction, EvidenceChunk, EvidenceKind, EvidenceSource,
+    Idea, Run, RunMode, RunStatus,
+)
 
 
 class SecretFilter(logging.Filter):
@@ -235,3 +238,245 @@ async def delete_evidence(run_id: str, source_id: str) -> dict[str, str]:
     ]
     
     return {"status": "deleted"}
+
+
+# Phase 3-7: Pipeline execution state
+pipeline_state: dict[str, dict[str, Any]] = {}
+
+
+@app.post("/api/runs/{run_id}/mine")
+async def mine_pain_points(run_id: str) -> dict[str, Any]:
+    if run_id not in runs_db:
+        raise HTTPException(status_code=404, detail="Run not found")
+    
+    from app.llm.client import get_client
+    from app.pipeline.cluster import label_clusters, simple_cluster_by_keywords
+    from app.pipeline.extract import extract_pain_points
+    from app.pipeline.verification import deduplicate_pain_points, verify_and_convert_pain_points
+    
+    run = runs_db[run_id]
+    all_chunks = []
+    for source, chunks in evidence_db.get(run_id, []):
+        all_chunks.extend(chunks)
+    
+    if not all_chunks:
+        raise HTTPException(status_code=400, detail="No evidence to mine")
+    
+    client = get_client()
+    
+    raw = await extract_pain_points(client, run.idea, all_chunks, run_id)
+    
+    verified, dropped = [], []
+    for source, chunks in evidence_db.get(run_id, []):
+        v, d = verify_and_convert_pain_points(raw, chunks, source.id)
+        verified.extend(v)
+        dropped.extend(d)
+    
+    verified = deduplicate_pain_points(verified)
+    
+    grouped = simple_cluster_by_keywords(verified)
+    clusters = await label_clusters(client, grouped, run_id)
+    
+    pain_points_by_id = {p.id: p for p in verified}
+    
+    pipeline_state[run_id] = {
+        "pain_points": verified,
+        "dropped": dropped,
+        "clusters": clusters,
+        "pain_points_by_id": pain_points_by_id,
+    }
+    
+    runs_db[run_id].status = RunStatus.checkpoint_1
+    
+    return {
+        "pain_points": len(verified),
+        "dropped": len(dropped),
+        "clusters": len(clusters),
+    }
+
+
+@app.get("/api/runs/{run_id}/clusters")
+async def get_clusters(run_id: str) -> list[dict[str, Any]]:
+    if run_id not in runs_db:
+        raise HTTPException(status_code=404, detail="Run not found")
+    
+    state = pipeline_state.get(run_id, {})
+    return [c.model_dump() for c in state.get("clusters", [])]
+
+
+@app.post("/api/runs/{run_id}/clusters/{cluster_id}/decision")
+async def decide_cluster(
+    run_id: str,
+    cluster_id: str,
+    action: str,
+    note: str | None = None,
+    merge_target: str | None = None,
+) -> dict[str, str]:
+    if run_id not in runs_db:
+        raise HTTPException(status_code=404, detail="Run not found")
+    
+    state = pipeline_state.get(run_id)
+    if not state:
+        raise HTTPException(status_code=400, detail="Run not mined yet")
+    
+    clusters = state["clusters"]
+    cluster_idx = None
+    for i, c in enumerate(clusters):
+        if c.id == cluster_id:
+            cluster_idx = i
+            break
+    
+    if cluster_idx is None:
+        raise HTTPException(status_code=404, detail="Cluster not found")
+    
+    if action == "keep":
+        clusters[cluster_idx].status = ClusterStatus.kept
+        if note:
+            clusters[cluster_idx].human_note = note
+    elif action == "reject":
+        clusters[cluster_idx].status = ClusterStatus.rejected
+        if note:
+            clusters[cluster_idx].human_note = note
+    elif action == "merge" and merge_target:
+        from app.pipeline.cluster import merge_clusters
+        state["clusters"] = merge_clusters(clusters, merge_target, [cluster_id])
+    
+    return {"status": "updated"}
+
+
+@app.post("/api/runs/{run_id}/generate-assumptions")
+async def generate_assumptions_endpoint(run_id: str) -> dict[str, Any]:
+    if run_id not in runs_db:
+        raise HTTPException(status_code=404, detail="Run not found")
+    
+    from app.llm.client import get_client
+    from app.pipeline.assumptions import generate_assumptions
+    
+    state = pipeline_state.get(run_id)
+    if not state:
+        raise HTTPException(status_code=400, detail="Run not mined yet")
+    
+    kept_clusters = [c for c in state["clusters"] if c.status == ClusterStatus.kept]
+    
+    if not kept_clusters:
+        raise HTTPException(status_code=400, detail="No kept clusters")
+    
+    client = get_client()
+    run = runs_db[run_id]
+    
+    assumptions = await generate_assumptions(
+        client, run.idea, kept_clusters, state["pain_points_by_id"], run_id
+    )
+    
+    state["assumptions"] = assumptions
+    runs_db[run_id].status = RunStatus.checkpoint_2
+    
+    return {"assumptions": len(assumptions)}
+
+
+@app.get("/api/runs/{run_id}/assumptions")
+async def get_assumptions(run_id: str) -> list[dict[str, Any]]:
+    if run_id not in runs_db:
+        raise HTTPException(status_code=404, detail="Run not found")
+    
+    state = pipeline_state.get(run_id, {})
+    return [a.model_dump() for a in state.get("assumptions", [])]
+
+
+@app.post("/api/runs/{run_id}/assumptions/{assumption_id}/decision")
+async def decide_assumption(
+    run_id: str,
+    assumption_id: str,
+    action: str,
+    reason: str,
+    edited_statement: str | None = None,
+) -> dict[str, str]:
+    if run_id not in runs_db:
+        raise HTTPException(status_code=404, detail="Run not found")
+    
+    state = pipeline_state.get(run_id)
+    if not state:
+        raise HTTPException(status_code=400, detail="Run not mined yet")
+    
+    assumptions = state.get("assumptions", [])
+    assumption_idx = None
+    for i, a in enumerate(assumptions):
+        if a.id == assumption_id:
+            assumption_idx = i
+            break
+    
+    if assumption_idx is None:
+        raise HTTPException(status_code=404, detail="Assumption not found")
+    
+    if len(reason) < 5:
+        raise HTTPException(status_code=400, detail="Reason must be at least 5 characters")
+    
+    from app.schemas import DecisionAction
+    if action == "accept":
+        assumptions[assumption_idx].decision = DecisionAction.accepted
+        assumptions[assumption_idx].decision_reason = reason
+    elif action == "edit":
+        assumptions[assumption_idx].decision = DecisionAction.edited
+        assumptions[assumption_idx].decision_reason = reason
+        if edited_statement:
+            assumptions[assumption_idx].edited_statement = edited_statement
+    elif action == "reject":
+        assumptions[assumption_idx].decision = DecisionAction.rejected
+        assumptions[assumption_idx].decision_reason = reason
+    
+    return {"status": "updated"}
+
+
+@app.post("/api/runs/{run_id}/brief")
+async def generate_brief_endpoint(run_id: str) -> dict[str, Any]:
+    if run_id not in runs_db:
+        raise HTTPException(status_code=404, detail="Run not found")
+    
+    from app.llm.client import get_client
+    from app.pipeline.advocate import devils_advocate
+    from app.pipeline.brief import generate_brief
+    
+    state = pipeline_state.get(run_id)
+    if not state:
+        raise HTTPException(status_code=400, detail="Run not mined yet")
+    
+    client = get_client()
+    run = runs_db[run_id]
+    
+    assumptions = state.get("assumptions", [])
+    if not all(a.decision != DecisionAction.pending for a in assumptions):
+        raise HTTPException(status_code=400, detail="Not all assumptions decided")
+    
+    evidence_text = ""
+    for source, chunks in evidence_db.get(run_id, []):
+        for chunk in chunks:
+            evidence_text += chunk.text + "\n"
+    
+    counter_arguments, risks = await devils_advocate(
+        client, run.idea, assumptions, evidence_text, run_id
+    )
+    
+    dropped_count = len(state.get("dropped", []))
+    brief = await generate_brief(
+        client, run_id, run.idea, state["clusters"], assumptions,
+        state["pain_points"], [], dropped_count, counter_arguments
+    )
+    
+    state["brief"] = brief
+    runs_db[run_id].status = RunStatus.completed
+    
+    return {"brief": brief.markdown[:500] + "...", "full_length": len(brief.markdown)}
+
+
+@app.get("/api/runs/{run_id}/brief")
+async def get_brief(run_id: str) -> dict[str, str]:
+    if run_id not in runs_db:
+        raise HTTPException(status_code=404, detail="Run not found")
+    
+    state = pipeline_state.get(run_id, {})
+    brief = state.get("brief")
+    
+    if not brief:
+        raise HTTPException(status_code=404, detail="Brief not generated")
+    
+    return {"markdown": brief.markdown, "generated_at": brief.generated_at.isoformat()}
