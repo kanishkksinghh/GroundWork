@@ -1,3 +1,4 @@
+import contextlib
 import hashlib
 import json
 import random
@@ -243,10 +244,8 @@ class DiskCache:
     ) -> None:
         key = self._key(prompt, schema, temperature)
         path = self.cache_dir / f"{key}.json"
-        try:
+        with contextlib.suppress(OSError):
             path.write_text(response)
-        except OSError:
-            pass
 
 
 class LLMClient:
