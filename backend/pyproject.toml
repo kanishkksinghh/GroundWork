@@ -28,6 +28,11 @@ dev = [
 requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["app*"]
+exclude = ["static*", "tests*"]
+
 [tool.ruff]
 line-length = 100
 target-version = "py311"
