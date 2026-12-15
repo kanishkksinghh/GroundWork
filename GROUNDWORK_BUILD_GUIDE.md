@@ -301,6 +301,15 @@ Include thorough tests with fixture files.
 
 **Phase gate:** All tests green. Manually upload a messy CSV and a long paste and confirm nothing crashes.
 
+### Phase 2 status (updated 2026-12-15)
+
+**Status: complete — PDF, Word, and Excel attachment pipeline with zero LLM calls.**
+
+- Replaced `.txt`, `.md`, and `.csv` file uploads with `.pdf`, `.docx`, `.doc`, `.xlsx`, and `.xls` in `backend/app/pipeline/files.py` (pasted text still works). Enforced `MAX_FILE_MB` (default 10 MB), extension checks, magic-byte header verification, zip-bomb entry/uncompressed-size caps for `.docx`/`.xlsx`, temp-file cleanup, and zero LLM calls.
+- Added free/permissive parsers only: `pypdf` (page-by-page with page cap and encrypted/scanned-PDF detection), `python-docx` (paragraphs, headings, tables in reading order), `openpyxl` (`read_only=True, data_only=True` cached values only; sheet/row/cell caps and sheet/column selection), `xlrd` (`.xls`), and best-effort `antiword`/LibreOffice for `.doc` with a friendly `.docx` fallback message.
+- Extracted text flows through shared normalization, PII masking with counts, injection-phrase flagging, chunking with exact offsets, and `EvidenceKind.file` source metadata (`pages_read` / `sheets_read`, `char_count`, `pii_masked`).
+- **Deviations:** File uploads accept PDF/Word/Excel only instead of `.txt/.md/.csv` (per UI/intake update). Legacy `.doc` conversion requires `antiword` or LibreOffice in the container (`antiword` added to `Dockerfile`; skipped in local Windows test env where `antiword` is absent).
+
 ---
 
 ## Phase 3: Pain-point extraction and quote verification
@@ -619,6 +628,16 @@ Build screen by screen, committing after each. Then run through the whole flow a
 - axe-core accessibility check on every screen with zero serious violations.
 
 **Phase gate:** All green. Record a rough screen capture of the full run and watch it critically. Fix anything that looks unfinished.
+
+### Phase 8 status (updated 2026-12-15)
+
+**Status: complete — dark-only UI, 10k idea intake, PDF/Word/Excel attachments, and `loop3.mp4` background.**
+
+- Replaced the intake form with a scripted, typed chat state machine (`frontend/src/chat/stateMachine.ts`) covering idea → customer → evidence → review → mining → Checkpoint 1 → Checkpoint 2 → brief, with `IDEA_MAX_CHARS = 10000` read from `GET /api/config`, live `x / 10,000` counter at >=80% with warning color near limit, auto-growing textarea (up to 40vh), collapsed long user messages (`Show more` / `Show less`), `"Use as idea"` / `"Add as evidence"` chips for >2,000-char ideas, single-error deduplication, edit-and-back, error/retry states, and URL `?run=` restoration.
+- Paperclip accepts `.pdf,.docx,.doc,.xlsx,.xls` only; source cards show file type, pages/sheets read, characters extracted, masked-PII count, warnings, sheet/column quick-reply chips for multi-sheet/column Excel files, and `Remove`.
+- Dark-only shell (`color-scheme: dark`, `<meta name="color-scheme" content="dark">`, `<meta name="theme-color" content="#0b1513">`, light-mode toggle/tokens removed). Fixed transparent header (no background, border, shadow, or blur) with top-fade mask on `.app-shell`, top-left uppercase `GROUNDWORK` wordmark (`Horizon` from `/fonts/horizon.woff2` when supplied → `@fontsource/michroma` → `@fontsource/poppins` Bold), and top-right `AI used` popover.
+- Background video switched to `/bg/loop3.mp4?v=3` (120,089 bytes, < 6 MB; old `loop.mp4`, `loop2.mp4`, and `.webm` references removed) with CSS gradient poster, dark scrim, reduced-motion/small-screen/data-saver skip, `play()` retry on interaction, and load-error fallback.
+- **Deviations:** (1) Dark-only (no light theme or theme toggle). (2) Attachment picker accepts PDF/Word/Excel only instead of `.txt/.md/.csv`. (3) `frontend/public/fonts/horizon.woff2` is user-supplied and not committed; Michroma/Poppins fallback renders cleanly. (4) `loop3.mp4` currently contains an audio track (`soun` handler) flagged by `video-size.spec.ts`.
 
 ---
 

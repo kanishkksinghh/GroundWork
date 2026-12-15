@@ -1,8 +1,14 @@
+import json
 from collections import defaultdict
-from typing import Any
+
+from pydantic import BaseModel, Field
 
 from app.llm.client import LLMClient
 from app.schemas import Cluster, ClusterStatus, PainPoint
+
+
+class ClusterLabels(BaseModel):
+    labels: dict[str, str] = Field(default_factory=dict)
 
 
 def compute_cluster_stats(pain_points: list[PainPoint]) -> tuple[int, float]:
@@ -48,23 +54,17 @@ def simple_cluster_by_keywords(pain_points: list[PainPoint]) -> dict[str, list[P
 
 async def label_clusters(
     client: LLMClient,
-    clustersWithData: dict[str, list[PainPoint]],
+    cluster_data: dict[str, list[PainPoint]],
     run_id: str,
 ) -> list[Cluster]:
-    if not clustersWithData:
+    if not cluster_data:
         return []
     
     clusters: list[Cluster] = []
     cluster_id = 0
     
-    class ClusterLabels:
-        labels: dict[str, str]
-        
-        def __init__(self, **data: Any):
-            self.labels = data.get("labels", {})
-    
     cluster_descriptions = {}
-    for group_name, points in clustersWithData.items():
+    for group_name, points in cluster_data.items():
         if group_name == "ungrouped":
             continue
         sample_quotes = [p.quote for p in points[:3]]
@@ -76,7 +76,10 @@ async def label_clusters(
             response = await client.complete_json(
                 step="cluster_labels",
                 run_id=run_id,
-                system="You are labeling pain point clusters. Return JSON with 'labels' dict mapping cluster names to short descriptive labels.",
+                system=(
+                    "You are labeling pain point clusters. Return JSON with 'labels' "
+                    "dict mapping cluster names to short descriptive labels."
+                ),
                 user=f"Clusters with sample quotes:\n{prompt_data}",
                 schema=ClusterLabels,
                 temperature=0.3,
@@ -87,11 +90,11 @@ async def label_clusters(
     else:
         labels = {}
     
-    for group_name, points in clustersWithData.items():
+    for group_name, points in cluster_data.items():
         if not points:
             continue
         
-        source_ids = set(p.source_id for p in points)
+        source_ids = {p.source_id for p in points}
         size, avg_severity = compute_cluster_stats(points)
         
         label = labels.get(group_name, group_name.title())
@@ -111,7 +114,6 @@ async def label_clusters(
     return clusters
 
 
-import json
 
 
 def merge_clusters(clusters: list[Cluster], target_id: str, source_ids: list[str]) -> list[Cluster]:

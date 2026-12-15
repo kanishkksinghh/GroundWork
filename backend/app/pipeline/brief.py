@@ -9,7 +9,7 @@ def generate_brief_markdown(
     clusters: list[Cluster],
     assumptions: list[Assumption],
     pain_points: list[PainPoint],
-    decisions: list[DecisionLogEntry],
+    _decisions: list[DecisionLogEntry],
     dropped_count: int,
     counter_arguments: dict[str, str],
 ) -> str:
@@ -20,9 +20,16 @@ def generate_brief_markdown(
     md += "## What the Evidence Says\n\n"
     
     kept_clusters = [c for c in clusters if c.status.value == "kept"]
+    if not kept_clusters:
+        md += (
+            "*No pain-point clusters were kept; assumptions below evaluate the idea directly.*\n\n"
+        )
     for cluster in kept_clusters[:3]:
         md += f"### {cluster.label}\n\n"
-        md += f"*{cluster.size} pain points, {cluster.source_count} sources, avg severity {cluster.avg_severity:.1f}*\n\n"
+        md += (
+            f"*{cluster.size} pain points, {cluster.source_count} sources, "
+            f"avg severity {cluster.avg_severity:.1f}*\n\n"
+        )
         
         cluster_points = [p for p in pain_points if p.id in cluster.pain_point_ids]
         for pp in cluster_points[:2]:
@@ -53,16 +60,20 @@ def generate_brief_markdown(
     
     if counter_arguments:
         md += "## Strongest Case Against\n\n"
-        for stmt, counter in list(counter_arguments.items())[:1]:
+        for _stmt, counter in list(counter_arguments.items())[:1]:
             md += f"{counter}\n\n"
     
-    md += f"\n---\n\n**Quote Verification:** {len(pain_points)} of {len(pain_points) + dropped_count} verified"
+    verified = len(pain_points)
+    md += (
+        f"\n---\n\n**Quote Verification:** "
+        f"{verified} of {verified + dropped_count} verified"
+    )
     
     return md
 
 
 async def generate_brief(
-    client: LLMClient,
+    _client: LLMClient,
     run_id: str,
     idea: Idea,
     clusters: list[Cluster],

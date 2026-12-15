@@ -3,7 +3,7 @@ import json
 import random
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from pydantic import BaseModel
 
@@ -15,6 +15,8 @@ from app.llm.providers import (
     LLMValidationError,
     Provider,
 )
+
+ModelT = TypeVar("ModelT", bound=BaseModel)
 
 
 class FakeLLM:
@@ -28,13 +30,13 @@ class FakeLLM:
     def queue_response(self, response: str) -> None:
         self.responses.append(response)
 
-    def set_rule_based_response(self, rule: Any) -> None:
+    def set_rule_based_response(self, rule: object) -> None:
         pass
 
     async def complete(
         self,
-        system: str,  # noqa: ARG002
-        user: str,  # noqa: ARG002
+        system: str,
+        user: str,
         temperature: float,  # noqa: ARG002
     ) -> str:
         self.call_count += 1
@@ -47,6 +49,108 @@ class FakeLLM:
         
         if self.responses:
             return self.responses.pop(0)
+
+        chunk_id = "sample_1_chunk_0"
+        if "CHUNK_ID: " in user:
+            chunk_id = user.split("CHUNK_ID: ")[1].split("]")[0]
+        
+        if "devil" in system.lower() or "counter_argument" in system.lower():
+            return json.dumps({
+                "counter_arguments": {
+                    "sample": "The evidence comes from a single respondent, so the willingness-to-pay signal may not generalize."
+                },
+                "risks": [
+                    "Evidence is limited to one source",
+                    "Price sensitivity may be overstated by a single quote",
+                    "Dependency visualization may be hard to differentiate"
+                ]
+            })
+
+        if "cluster" in system.lower():
+            labels: dict[str, str] = {}
+            try:
+                payload = json.loads(user[user.index("{"):user.rindex("}") + 1])
+                friendly = {
+                    "cost": "Pricing & Cost",
+                    "usability": "Usability",
+                    "performance": "Performance",
+                    "support": "Support",
+                    "features": "Feature Gaps",
+                    "ungrouped": "Dependency & Coordination",
+                }
+                labels = {key: friendly.get(key, key.title()) for key in payload}
+            except (ValueError, json.JSONDecodeError):
+                labels = {}
+            return json.dumps({"labels": labels})
+        
+        if "assumption" in user.lower() or "assumption" in system.lower():
+            evidence_ids: list[str] = []
+            start = 0
+            while True:
+                open_idx = user.find("[", start)
+                if open_idx == -1:
+                    break
+                close_idx = user.find("]", open_idx)
+                if close_idx == -1:
+                    break
+                candidate = user[open_idx + 1:close_idx].strip()
+                if candidate.endswith("_pain_0") or "_pain_" in candidate:
+                    evidence_ids.append(candidate)
+                start = close_idx + 1
+            if not evidence_ids:
+                evidence_ids = ["sample_1_chunk_0_pain_0"]
+            return json.dumps({
+                "assumptions": [
+                    {
+                        "statement": "At least 60% of small startup engineering managers will adopt a tool that visualizes cross-project dependency chains.",
+                        "category": "problem",
+                        "evidence_ids": evidence_ids[:1],
+                        "strength": "weak",
+                        "strength_reason": "Direct customer quote about dependency issues",
+                        "cheapest_test": "Interview 5 project managers about dependency tracking needs"
+                    },
+                    {
+                        "statement": "At least 50% of teams will accept a per-user price under $5/month.",
+                        "category": "willingness_to_pay",
+                        "evidence_ids": evidence_ids[:1],
+                        "strength": "weak",
+                        "strength_reason": "Direct customer quote about pricing",
+                        "cheapest_test": "Run a landing page pricing test with three price points"
+                    }
+                ]
+            })
+        
+        if "extract" in user.lower() or "pain" in system.lower():
+            return json.dumps({
+                "pains": [
+                    {
+                        "quote": "The biggest pain point is that none of them handle dependencies well.",
+                        "paraphrase": "Current tools don't handle project dependencies properly.",
+                        "source_chunk_id": chunk_id,
+                        "severity": 5,
+                        "who": "Project manager"
+                    },
+                    {
+                        "quote": "My developers never update their status in time, so I'm constantly chasing them for updates.",
+                        "paraphrase": "Team members don't provide timely status updates.",
+                        "source_chunk_id": chunk_id,
+                        "severity": 4,
+                        "who": "Manager"
+                    },
+                    {
+                        "quote": "Cost is also a factor. We're a small startup and paying $15/user/month for 50+ projects adds up quickly.",
+                        "paraphrase": "Per-user pricing is too expensive for small teams.",
+                        "source_chunk_id": chunk_id,
+                        "severity": 3,
+                        "who": "Startup founder"
+                    }
+                ]
+            })
+
+        if "brief" in user.lower():
+            return json.dumps({
+                "markdown": "# Validation Brief\n\n## Executive Summary\nBased on customer evidence analysis, there is strong demand for a project management tool that handles dependencies better.\n\n## Key Pain Points\n1. **Dependency Management**: Current tools don't handle complex project dependencies\n2. **Team Visibility**: Manual status updates are time-consuming\n3. **Pricing**: Per-user costs are prohibitive for small teams\n\n## Recommendations\n- Focus on dependency visualization features\n- Implement automated status tracking from GitHub/Jira\n- Offer competitive pricing under $5/user/month"
+            })
         
         return json.dumps({"result": "fake_response"})
 
@@ -156,7 +260,9 @@ class LLMClient:
         else:
             self.cache = DiskCache()
 
-        if not test_mode:
+        if not test_mode and settings.USE_FAKE_LLM:
+            self.fake_llm = FakeLLM()
+        elif not test_mode:
             for name in settings.get_provider_order():
                 if name in PROVIDERS:
                     self.providers[name] = PROVIDERS[name]()
@@ -177,8 +283,8 @@ class LLMClient:
         return text.strip()
 
     def _validate_json(
-        self, text: str, schema: type[BaseModel]
-    ) -> BaseModel:
+        self, text: str, schema: type[ModelT]
+    ) -> ModelT:
         try:
             data = json.loads(text)
             return schema.model_validate(data)
@@ -191,10 +297,10 @@ class LLMClient:
         run_id: str,
         system: str,
         user: str,
-        schema: type[BaseModel],
+        schema: type[ModelT],
         temperature: float = 0.7,
         max_retries: int = 2,
-    ) -> BaseModel:
+    ) -> ModelT:
         prompt = f"{system}\n{user}"
         
         cached = self.cache.get(prompt, schema, temperature)

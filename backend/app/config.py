@@ -10,6 +10,7 @@ class Settings(BaseSettings):
 
     APP_ENV: str = "development"
     DATABASE_URL: str = "sqlite:///./groundwork.db"
+    USE_FAKE_LLM: bool = False
     
     LLM_PROVIDER_ORDER: str = "openrouter,gemini"
     
@@ -25,6 +26,7 @@ class Settings(BaseSettings):
     
     MAX_EVIDENCE_CHARS: int = 100000
     MAX_FILE_MB: int = 10
+    IDEA_MAX_CHARS: int = 10000
     SAMPLE_MODE_ENABLED: bool = True
     CACHE_DIR: str = ".cache"
     LOG_LEVEL: str = "INFO"

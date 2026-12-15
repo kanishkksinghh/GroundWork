@@ -34,14 +34,16 @@ async def test_hn_returns_results() -> None:
         ]
     }
     
-    with patch("httpx.AsyncClient.get", new_callable=AsyncMock, return_value=mock_response):
-        with patch("httpx.AsyncClient.__aenter__", return_value=AsyncMock()) as mock_client:
-            with patch("httpx.AsyncClient.__aexit__", return_value=None):
-                mock_client.return_value.get = AsyncMock(return_value=mock_response)
-                
-                sources, chunks, warning = await search_hacker_news(["test"])
-                
-                assert len(sources) >= 0
+    with (
+        patch("httpx.AsyncClient.get", new_callable=AsyncMock, return_value=mock_response),
+        patch("httpx.AsyncClient.__aenter__", return_value=AsyncMock()) as mock_client,
+        patch("httpx.AsyncClient.__aexit__", return_value=None),
+    ):
+        mock_client.return_value.get = AsyncMock(return_value=mock_response)
+
+        sources, chunks, warning = await search_hacker_news(["test"])
+
+        assert len(sources) >= 0
 
 
 @pytest.mark.asyncio

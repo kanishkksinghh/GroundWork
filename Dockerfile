@@ -3,7 +3,7 @@ FROM python:3.11-slim AS backend
 WORKDIR /app
 
 COPY backend/pyproject.toml ./
-RUN pip install --no-cache-dir fastapi uvicorn pydantic pydantic-settings httpx
+RUN pip install --no-cache-dir fastapi uvicorn pydantic pydantic-settings httpx pypdf python-docx openpyxl xlrd
 
 COPY backend/app ./app
 
@@ -18,6 +18,10 @@ RUN npm run build
 FROM python:3.11-slim
 
 WORKDIR /app
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends antiword \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY --from=backend /usr/local/lib/python3.11/site-packages /usr/local/lib/python3.11/site-packages
 COPY --from=backend /app/app ./app

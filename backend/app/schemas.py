@@ -3,6 +3,8 @@ from enum import StrEnum
 
 from pydantic import BaseModel, Field, field_validator
 
+from app.config import settings
+
 
 class EvidenceKind(StrEnum):
     paste = "paste"
@@ -45,6 +47,16 @@ class Idea(BaseModel):
     text: str
     target_customer: str
     context: str | None = None
+
+    @field_validator("text")
+    @classmethod
+    def idea_text_limit(cls, value: str) -> str:
+        limit = settings.IDEA_MAX_CHARS
+        if len(value) > limit:
+            raise ValueError(
+                f"Idea must be at most {limit:,} characters ({len(value):,} provided)."
+            )
+        return value
 
 
 class EvidenceSource(BaseModel):

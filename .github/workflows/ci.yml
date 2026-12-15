@@ -37,9 +37,15 @@ jobs:
       - name: Typecheck
         run: make typecheck
       
-      - name: Backend tests
+      - name: Backend and frontend unit tests
         run: make test
-      
+
+      - name: Install Playwright browser
+        run: cd frontend && npx playwright install --with-deps chromium
+
+      - name: End-to-end and accessibility tests
+        run: make e2e
+
       - name: Secret scan
         run: |
           chmod +x scripts/secret-scan.sh
