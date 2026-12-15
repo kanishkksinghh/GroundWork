@@ -1,6 +1,7 @@
 import hashlib
 import json
 import random
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, TypeVar
@@ -209,8 +210,14 @@ class RateLimiter:
 
 class DiskCache:
     def __init__(self, cache_dir: str | None = None) -> None:
-        self.cache_dir = Path(cache_dir or settings.CACHE_DIR)
-        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        preferred = Path(cache_dir or settings.CACHE_DIR)
+        try:
+            preferred.mkdir(parents=True, exist_ok=True)
+            self.cache_dir = preferred
+        except OSError:
+            fallback = Path(tempfile.gettempdir()) / "groundwork-cache"
+            fallback.mkdir(parents=True, exist_ok=True)
+            self.cache_dir = fallback
 
     def _key(self, prompt: str, schema: type[BaseModel], temperature: float) -> str:
         data = f"{prompt}:{schema.model_json_schema()}:{temperature}"
@@ -236,7 +243,10 @@ class DiskCache:
     ) -> None:
         key = self._key(prompt, schema, temperature)
         path = self.cache_dir / f"{key}.json"
-        path.write_text(response)
+        try:
+            path.write_text(response)
+        except OSError:
+            pass
 
 
 class LLMClient:
